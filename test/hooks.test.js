@@ -1,9 +1,10 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { handlePreToolUse, handlePostToolUse } from '../src/hooks.js';
+import { buildHookConfig } from '../src/install.js';
 import { resolveRoot, saveConfig, summarize, loadHits } from '../src/ledger.js';
 
 delete process.env.RL_DIR; // ensure root derives from cwd, isolating each project
@@ -195,4 +196,57 @@ test('hits are recorded for blocks and warn-mode near-misses', () => {
   assert.equal(hits[1].mode, 'warn');
   assert.equal(hits[0].file, 'src/auth.js');
   assert.ok(hits[0].similarity >= 0.9);
+});
+
+// --- Claude Code compatibility: PostToolUseFailure + the PowerShell tool ---
+
+function failedRun(cwd, command, error, session, extra = {}) {
+  return {
+    hook_event_name: 'PostToolUseFailure',
+    tool_name: 'Bash',
+    cwd,
+    session_id: session,
+    tool_input: { command },
+    error,
+    ...extra,
+  };
+}
+
+test('a non-zero test run (PostToolUseFailure, output in `error`) records the fail', () => {
+  const { cwd, file } = project();
+  handlePostToolUse(edit(cwd, file, FIX, 's1'));
+  const res = handlePostToolUse(failedRun(cwd, 'npm test', 'Tests: 1 failed, 0 passed', 's1'));
+  assert.equal(summarize(resolveRoot(cwd)).fail, 1);
+  assert.equal(res.json.hookSpecificOutput.hookEventName, 'PostToolUseFailure');
+
+  const retry = handlePreToolUse(edit(cwd, file, FIX, 's2'));
+  assert.equal(retry.json.hookSpecificOutput.permissionDecision, 'deny');
+});
+
+test('an interrupted run resolves nothing, and a non-zero exit never records a pass', () => {
+  const { cwd, file } = project();
+  handlePostToolUse(edit(cwd, file, FIX, 's1'));
+  handlePostToolUse(failedRun(cwd, 'npm test', 'Tests: 1 failed', 's1', { is_interrupt: true }));
+  handlePostToolUse(failedRun(cwd, 'npm test', 'Tests: 5 passed, 5 total', 's1'));
+  const s = summarize(resolveRoot(cwd));
+  assert.equal(s.fail, 0);
+  assert.equal(s.pass, 0);
+});
+
+test('the PowerShell tool resolves outcomes like Bash', () => {
+  const { cwd, file } = project();
+  handlePostToolUse(edit(cwd, file, FIX, 's1'));
+  handlePostToolUse({ ...bash(cwd, 'npm test', 'Tests: 1 failed, 0 passed', 's1'), tool_name: 'PowerShell' });
+  assert.equal(summarize(resolveRoot(cwd)).fail, 1);
+});
+
+test('rl init registers PostToolUseFailure and matches PowerShell', () => {
+  const cfg = buildHookConfig();
+  assert.equal(cfg.PostToolUseFailure[0].matcher, 'Bash|PowerShell');
+  assert.ok(cfg.PostToolUse.some((g) => g.matcher === 'Bash|PowerShell'));
+  const plugin = JSON.parse(readFileSync(new URL('../hooks/hooks.json', import.meta.url), 'utf8'));
+  assert.equal(plugin.hooks.PostToolUseFailure[0].matcher, 'Bash|PowerShell');
+  const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
+  const manifest = JSON.parse(readFileSync(new URL('../.claude-plugin/plugin.json', import.meta.url), 'utf8'));
+  assert.equal(manifest.version, pkg.version, 'plugin manifest must track package.json');
 });

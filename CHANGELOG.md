@@ -6,6 +6,27 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+## [0.11.1] - 2026-12-12
+
+Compatibility with current Claude Code. **Re-run `rl init` after upgrading** so
+the new hook entries are written to `.claude/settings.json`.
+
+### Fixed
+- **Failing test runs are recorded again.** Claude Code delivers a command
+  that exits non-zero to the `PostToolUseFailure` event, not `PostToolUse`, so
+  most real test failures never reached the ledger and nothing was ever
+  blocked. `rl init` and the plugin now register `PostToolUseFailure` too, and
+  the handler reads the command output from the event's `error` field. An
+  interrupted run resolves nothing, and a non-zero exit can never record a
+  pass.
+- **Windows: the `PowerShell` tool is now watched.** Verification commands run
+  through Claude Code's PowerShell tool were invisible; the matchers are now
+  `Bash|PowerShell`.
+- Plugin manifest version was stuck at 0.10.2.
+
+### Changed
+- CI also runs on Node 24.
+
 ## [0.11.0] - 2026-07-10
 
 Launch-day polish: see it, trust it, and leave cleanly.

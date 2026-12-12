@@ -1,7 +1,10 @@
 // The hook brains. Two entry points wired to Claude Code:
 //   - PreToolUse  on Edit|Write|MultiEdit  -> maybe BLOCK a repeat failed fix
 //   - PostToolUse on Edit|Write|MultiEdit  -> RECORD the applied edit (pending)
-//   - PostToolUse on Bash                  -> RESOLVE pending attempts pass/fail
+//   - PostToolUse / PostToolUseFailure on Bash|PowerShell
+//                                          -> RESOLVE pending attempts pass/fail
+//     (Claude Code sends a non-zero exit — i.e. most failing test runs — to
+//     PostToolUseFailure, not PostToolUse, so both events are required.)
 //
 // Each handler returns a plain descriptor { json?, exit } that the CLI prints.
 // Handlers never throw to the caller — a guardrail that crashes the agent it is
@@ -34,6 +37,8 @@ function renderSig(attempt) {
 }
 
 const EDIT_TOOLS = new Set(['Edit', 'Write', 'MultiEdit']);
+// Claude Code on Windows runs commands through a separate PowerShell tool.
+const SHELL_TOOLS = new Set(['Bash', 'PowerShell']);
 
 function pick(obj, ...keys) {
   for (const k of keys) if (obj && obj[k] != null) return obj[k];
@@ -186,9 +191,9 @@ const preContext = (text) => ({
   exit: 0,
   json: { hookSpecificOutput: { hookEventName: 'PreToolUse', additionalContext: text } },
 });
-const postContext = (text) => ({
+const postContext = (text, hookEventName = 'PostToolUse') => ({
   exit: 0,
-  json: { hookSpecificOutput: { hookEventName: 'PostToolUse', additionalContext: text } },
+  json: { hookSpecificOutput: { hookEventName, additionalContext: text } },
 });
 
 /** PreToolUse: block (or warn about) re-applying a previously-failed fix. */
@@ -297,7 +302,9 @@ export function handleSessionStart(input) {
 }
 
 function extractResultText(input) {
-  const r = input.tool_response ?? input.tool_result ?? input.result;
+  // PostToolUseFailure carries no tool_response; the command's output arrives
+  // as one interleaved stdout+stderr block in `error`.
+  const r = input.tool_response ?? input.tool_result ?? input.result ?? input.error;
   if (r == null) return '';
   if (typeof r === 'string') return r;
   if (typeof r.text === 'string') return r.text;
@@ -345,7 +352,10 @@ export function handlePostToolUse(input) {
     return allow();
   }
 
-  if (toolName === 'Bash') {
+  if (SHELL_TOOLS.has(toolName)) {
+    const failedRun = input.hook_event_name === 'PostToolUseFailure';
+    // An interrupted run proves nothing about the edits.
+    if (failedRun && input.is_interrupt) return allow();
     const command = (input.tool_input && input.tool_input.command) || '';
     if (!isVerificationCommand(command)) return allow();
     // Pass the command so classification is scoped to THIS runner's patterns —
@@ -353,6 +363,9 @@ export function handlePostToolUse(input) {
     // "FAIL" must not read as a failure).
     const { outcome, errorSignature } = detectOutcome(extractResultText(input), command);
     if (!outcome) return allow();
+    // A command that exited non-zero never acquits or retires anything, even
+    // if its output contains a pass line (`pytest ok.py && false`).
+    if (failedRun && outcome === 'pass') return allow();
     const count = resolvePending(root, session, outcome, errorSignature);
     debug('resolved', count, 'attempts as', outcome);
     if (outcome === 'fail' && count > 0) {
@@ -372,7 +385,7 @@ export function handlePostToolUse(input) {
           `the error closely, (2) state 2-3 hypotheses for the root cause, (3) verify one with a read or a log — then fix. ` +
           `Run \`rl show --by-error\` to see the wall.`;
       }
-      return postContext(msg);
+      return postContext(msg, failedRun ? 'PostToolUseFailure' : 'PostToolUse');
     }
     return allow();
   }

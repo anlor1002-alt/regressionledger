@@ -80,7 +80,8 @@ a suggestion.
    └──────────────────────┘
 
         PostToolUse (Edit/Write/MultiEdit)  ── record attempt as "pending"
-        PostToolUse (Bash: npm test / pytest / …) ── resolve pending → pass | fail
+        PostToolUse / PostToolUseFailure (Bash | PowerShell: npm test / pytest / …)
+                                            ── resolve pending → pass | fail
 ```
 
 - **Fingerprint (two channels)** — the changed code is lexed into normalized

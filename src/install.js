@@ -71,7 +71,12 @@ export function buildHookConfig() {
     ],
     PostToolUse: [
       { matcher: 'Edit|Write|MultiEdit', hooks: [{ type: 'command', command: post }] },
-      { matcher: 'Bash', hooks: [{ type: 'command', command: post }] },
+      { matcher: 'Bash|PowerShell', hooks: [{ type: 'command', command: post }] },
+    ],
+    // A non-zero exit (a failing test run) is delivered here, not to PostToolUse.
+    // Same command: the handler reads hook_event_name from the event itself.
+    PostToolUseFailure: [
+      { matcher: 'Bash|PowerShell', hooks: [{ type: 'command', command: post }] },
     ],
     SessionStart: [{ matcher: '', hooks: [{ type: 'command', command: session }] }],
   };
