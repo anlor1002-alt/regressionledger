@@ -24,7 +24,7 @@ import {
   findSimilarFailure,
   recordHit,
 } from './ledger.js';
-import { isVerificationCommand, detectOutcome } from './outcome.js';
+import { isVerificationCommand, detectOutcome, exitCodeFailure } from './outcome.js';
 import { truncate, debug, sanitizeForContext } from './util.js';
 
 // Render an attempt's error signature for injection into agent context:
@@ -354,14 +354,17 @@ export function handlePostToolUse(input) {
 
   if (SHELL_TOOLS.has(toolName)) {
     const failedRun = input.hook_event_name === 'PostToolUseFailure';
-    // An interrupted run proves nothing about the edits.
-    if (failedRun && input.is_interrupt) return allow();
+    // An interrupted or timed-out run proves nothing about the edits.
+    if (failedRun && (input.is_interrupt || input.is_timeout)) return allow();
     const command = (input.tool_input && input.tool_input.command) || '';
     if (!isVerificationCommand(command)) return allow();
     // Pass the command so classification is scoped to THIS runner's patterns —
     // no cross-toolchain fail-pattern bleed (a pytest pass whose log mentions
     // "FAIL" must not read as a failure).
-    const { outcome, errorSignature } = detectOutcome(extractResultText(input), command);
+    const text = extractResultText(input);
+    let { outcome, errorSignature } = detectOutcome(text, command);
+    // Unparsed output from a run that exited non-zero: the exit code decides.
+    if (!outcome && failedRun) ({ outcome, errorSignature } = exitCodeFailure(text, command) || {});
     if (!outcome) return allow();
     // A command that exited non-zero never acquits or retires anything, even
     // if its output contains a pass line (`pytest ok.py && false`).

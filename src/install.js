@@ -100,6 +100,25 @@ function ensureGitignore(cwd) {
   return true;
 }
 
+/**
+ * Hook entries the current version installs that `settings` lacks — non-empty
+ * when the project was wired by an older version (e.g. before
+ * PostToolUseFailure existed). Returns labels like "PostToolUse[Bash|PowerShell]".
+ */
+export function missingHookEntries(settings) {
+  const installed = (settings && settings.hooks) || {};
+  const ours = buildHookConfig();
+  const missing = [];
+  for (const event of Object.keys(ours)) {
+    const groups = Array.isArray(installed[event]) ? installed[event] : [];
+    for (const want of ours[event]) {
+      const found = groups.some((g) => g && g.matcher === want.matcher && countOurEntries([g]) > 0);
+      if (!found) missing.push(`${event}[${want.matcher}]`);
+    }
+  }
+  return missing;
+}
+
 /** Count RegressionLedger hook entries inside one event's group array. */
 function countOurEntries(eventArr) {
   if (!Array.isArray(eventArr)) return 0;

@@ -10,7 +10,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { resolveRoot, loadConfig, addAttempt, resolvePending, DEFAULT_CONFIG } from './ledger.js';
 import { fingerprint } from './fingerprint.js';
-import { binPath } from './install.js';
+import { binPath, missingHookEntries } from './install.js';
 
 const SNIPPET = 'return doctorProbe(value) && verifyAll(value);';
 
@@ -70,7 +70,18 @@ export function runDoctor(cwd = process.cwd()) {
   try {
     const settingsPath = join(cwd, '.claude', 'settings.json');
     if (existsSync(settingsPath) && readFileSync(settingsPath, 'utf8').includes('regressionledger')) {
-      add('Hooks wired in .claude/settings.json', 'pass', settingsPath);
+      // Wired — but by which version? An install from before PostToolUseFailure
+      // looks healthy while never recording a single failing run.
+      const missing = missingHookEntries(JSON.parse(readFileSync(settingsPath, 'utf8')));
+      if (missing.length) {
+        add(
+          'Hooks wired in .claude/settings.json',
+          'fail',
+          `installed by an older version — missing ${missing.join(', ')}; failing runs may go unrecorded. Re-run \`rl init\``
+        );
+      } else {
+        add('Hooks wired in .claude/settings.json', 'pass', settingsPath);
+      }
     } else {
       add(
         'Hooks wired in .claude/settings.json',

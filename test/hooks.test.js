@@ -4,7 +4,8 @@ import { mkdtempSync, mkdirSync, writeFileSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { handlePreToolUse, handlePostToolUse } from '../src/hooks.js';
-import { buildHookConfig } from '../src/install.js';
+import { buildHookConfig, init } from '../src/install.js';
+import { runDoctor } from '../src/doctor.js';
 import { resolveRoot, saveConfig, summarize, loadHits } from '../src/ledger.js';
 
 delete process.env.RL_DIR; // ensure root derives from cwd, isolating each project
@@ -249,4 +250,47 @@ test('rl init registers PostToolUseFailure and matches PowerShell', () => {
   const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
   const manifest = JSON.parse(readFileSync(new URL('../.claude-plugin/plugin.json', import.meta.url), 'utf8'));
   assert.equal(manifest.version, pkg.version, 'plugin manifest must track package.json');
+});
+
+// --- Exit-code fallback + doctor's stale-install check ---
+
+test('unparsed output + non-zero exit records a fail; a runner that never ran does not', () => {
+  const a = project();
+  handlePostToolUse(edit(a.cwd, a.file, FIX, 's1'));
+  handlePostToolUse(failedRun(a.cwd, 'npm test', 'Exit code 1\nboom: custom reporter crashed', 's1'));
+  assert.equal(summarize(resolveRoot(a.cwd)).fail, 1, 'exit code is the verdict');
+
+  for (const never of [
+    'Exit code 127\nsh: 1: jest: command not found',
+    "npm error Missing script: \"test\"",
+    "npm : The term 'npm' is not recognized as the name of a cmdlet",
+    '',
+  ]) {
+    const b = project();
+    handlePostToolUse(edit(b.cwd, b.file, FIX, 's1'));
+    handlePostToolUse(failedRun(b.cwd, 'npm test', never, 's1'));
+    assert.equal(summarize(resolveRoot(b.cwd)).fail, 0, `must stay pending: ${never}`);
+  }
+
+  // A timed-out run and a non-verification command prove nothing either.
+  const c = project();
+  handlePostToolUse(edit(c.cwd, c.file, FIX, 's1'));
+  handlePostToolUse(failedRun(c.cwd, 'npm test', 'boom', 's1', { is_timeout: true }));
+  handlePostToolUse(failedRun(c.cwd, 'ls nope', 'boom', 's1'));
+  assert.equal(summarize(resolveRoot(c.cwd)).fail, 0);
+});
+
+test('rl doctor fails an install wired by an older version', () => {
+  const { cwd } = project();
+  init(cwd);
+  const wired = (checks) => checks.find((c) => c.name.startsWith('Hooks wired'));
+  assert.equal(wired(runDoctor(cwd)).status, 'pass');
+
+  const settingsPath = join(cwd, '.claude', 'settings.json');
+  const settings = JSON.parse(readFileSync(settingsPath, 'utf8'));
+  delete settings.hooks.PostToolUseFailure; // what a pre-0.11.1 `rl init` wrote
+  writeFileSync(settingsPath, JSON.stringify(settings));
+  const stale = wired(runDoctor(cwd));
+  assert.equal(stale.status, 'fail');
+  assert.match(stale.detail, /PostToolUseFailure.*rl init/);
 });

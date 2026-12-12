@@ -6,6 +6,20 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+## [0.11.2] - 2026-12-12
+
+### Added
+- **Exit-code fallback.** When a recognized verification command exits
+  non-zero but its output matches none of the runner's patterns (custom
+  reporter, crash, truncated log), the exit code is now the verdict and the
+  edits are recorded as failed. Output showing the runner never ran (command
+  not found, missing script, missing `package.json`, permission denied) and
+  timed-out runs still leave the edits pending.
+- **`rl doctor` detects a stale install.** A project wired by an older version
+  (no `PostToolUseFailure`, or a `Bash`-only matcher) used to report "Hooks
+  wired: pass" while recording no failing runs. Doctor now fails that check,
+  names the missing entries, and tells you to re-run `rl init`.
+
 ## [0.11.1] - 2026-12-12
 
 Compatibility with current Claude Code. **Re-run `rl init` after upgrading** so

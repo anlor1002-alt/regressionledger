@@ -3,17 +3,14 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, mkdirSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { init } from '../src/install.js';
 import { runDoctor } from '../src/doctor.js';
 
 delete process.env.RL_DIR;
 
 test('doctor passes end-to-end in a wired project', { timeout: 60000 }, () => {
   const cwd = mkdtempSync(join(tmpdir(), 'rl-doctor-proj-'));
-  mkdirSync(join(cwd, '.claude'), { recursive: true });
-  writeFileSync(
-    join(cwd, '.claude', 'settings.json'),
-    JSON.stringify({ hooks: { PreToolUse: [{ hooks: [{ type: 'command', command: 'node regressionledger.js' }] }] } })
-  );
+  init(cwd); // a real, current install — a partial hand-written one is now (rightly) stale
 
   const checks = runDoctor(cwd);
   const byName = Object.fromEntries(checks.map((c) => [c.name, c]));

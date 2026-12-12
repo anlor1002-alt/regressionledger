@@ -120,6 +120,35 @@ export function explainOutcome(text = '', command = null) {
   return { outcome: null, errorSignature: null, matches };
 }
 
+// Output that means the runner never ran, so a non-zero exit says nothing
+// about the edits (missing binary, missing script, wrong directory).
+// ponytail: a deliberately short list — add a pattern when a real launch
+// failure slips through and gets recorded as a failed fix.
+const NEVER_RAN = [
+  /command not found/i,
+  /is not recognized as/i, // cmd.exe and PowerShell
+  /no such file or directory/i,
+  /missing script/i,
+  /could not read package\.json/i,
+  /permission denied/i,
+  /\bexit code 12[67]\b/i,
+];
+
+/**
+ * Exit-code fallback: a recognized verification command exited non-zero but
+ * its output matched none of the runner's patterns (custom reporter, crash,
+ * truncated log). The exit code is the verdict — unless the runner never ran.
+ * @returns {{outcome:'fail', errorSignature:string|null}|null}
+ */
+export function exitCodeFailure(text = '', command = '') {
+  if (!text.trim() || NEVER_RAN.some((re) => re.test(text))) return null;
+  const toolchain = TOOLCHAINS.find((t) => t.commands.some((re) => re.test(command)));
+  const sig = extractSignature(toolchain, text);
+  // No recognizable error line → no signature, so unrelated unparsed failures
+  // are never grouped into one fake "wall".
+  return { outcome: 'fail', errorSignature: sig === 'verification failed' ? null : sig };
+}
+
 /** @returns {{outcome:'pass'|'fail'|null, errorSignature:string|null}} */
 export function detectOutcome(text = '', command = null) {
   const { outcome, errorSignature } = explainOutcome(text, command);
