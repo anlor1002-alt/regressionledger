@@ -33,6 +33,8 @@ const TABLE = [
   ['dotnet-pass.txt', 'pass', null],
   ['playwright-fail.txt', 'fail', /Error|Expected/],
   ['playwright-pass.txt', 'pass', null],
+  ['node-test-fail.txt', 'fail', /TypeError/],
+  ['node-test-pass.txt', 'pass', null],
 ];
 
 for (const [fixture, expected, sigPattern] of TABLE) {

@@ -6,6 +6,25 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+## [0.12.1] - 2026-12-13
+
+Three bugs found by running RegressionLedger on a real, multi-project folder
+inside a live Claude Code session.
+
+### Fixed
+- **`node --test` on Node 23+ was unreadable.** The patterns only knew the TAP
+  reporter (`# fail 0`); the spec reporter (`ℹ fail 0`) is now the default even
+  when piped, so passing runs were never recorded. Both are recognized, with
+  real fixtures.
+- **The ledger followed the shell's `cd`.** The root was derived from the
+  event's `cwd`, which moves with the agent's shell, so one project's history
+  was scattered across a ledger per subdirectory. Hooks now root the ledger at
+  `CLAUDE_PROJECT_DIR`.
+- **A run judged edits it could not speak for.** Any verification run resolved
+  every pending edit in the session, so a test run in `packages/api` handed a
+  verdict to an edit in `packages/web`. A run now only resolves edits under
+  the directory it was launched in (the project root still resolves all).
+
 ## [0.12.0] - 2026-12-13
 
 Fix Guard: the ledger now protects the fixes that worked, not only against the

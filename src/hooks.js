@@ -38,6 +38,12 @@ function renderSig(attempt) {
   return attempt.importedFrom ? `${sig} [imported verdict]` : sig;
 }
 
+// The ledger belongs to the PROJECT, not to wherever the agent's shell has
+// `cd`-ed: `input.cwd` follows the shell, so keying on it scatters one
+// project's history across a ledger per subdirectory. Claude Code gives hooks
+// the project root in CLAUDE_PROJECT_DIR.
+const projectDir = (input) => process.env.CLAUDE_PROJECT_DIR || input.cwd || process.cwd();
+
 const EDIT_TOOLS = new Set(['Edit', 'Write', 'MultiEdit']);
 // Claude Code on Windows runs commands through a separate PowerShell tool.
 const SHELL_TOOLS = new Set(['Bash', 'PowerShell']);
@@ -264,7 +270,7 @@ export function handlePreToolUse(input) {
   const toolName = input.tool_name;
   if (!EDIT_TOOLS.has(toolName)) return allow();
 
-  const cwd = input.cwd || process.cwd();
+  const cwd = projectDir(input);
   const root = resolveRoot(cwd);
   const config = loadConfig(root);
   const { filePath, changes } = extractEdits(toolName, input.tool_input);
@@ -356,7 +362,7 @@ export function handlePreToolUse(input) {
  * ends are known before they're re-conceived.
  */
 export function handleSessionStart(input) {
-  const cwd = input.cwd || process.cwd();
+  const cwd = projectDir(input);
   const root = resolveRoot(cwd);
   const briefing = buildBriefing(root);
   if (!briefing) return allow();
@@ -390,7 +396,7 @@ function extractResultText(input) {
 /** PostToolUse: record applied edits, and resolve them when tests/builds run. */
 export function handlePostToolUse(input) {
   const toolName = input.tool_name;
-  const cwd = input.cwd || process.cwd();
+  const cwd = projectDir(input);
   const root = resolveRoot(cwd);
   const session = input.session_id || 'unknown';
 
@@ -446,7 +452,11 @@ export function handlePostToolUse(input) {
     // A command that exited non-zero never acquits or retires anything, even
     // if its output contains a pass line (`pytest ok.py && false`).
     if (failedRun && outcome === 'pass') return allow();
-    const count = resolvePending(root, session, outcome, errorSignature, runnerOf(command));
+    // Where the run was launched, relative to the project: '' at the root,
+    // 'packages/api/' below it (and '' again if the shell is outside it).
+    const runDir = input.cwd ? toRelPath(cwd, input.cwd) : '';
+    const scope = !runDir || runDir === '.' || isAbsolute(runDir) || runDir.startsWith('..') ? '' : `${runDir}/`;
+    const count = resolvePending(root, session, outcome, errorSignature, runnerOf(command), scope);
     const event = failedRun ? 'PostToolUseFailure' : 'PostToolUse';
     // The old error is back and the fix for it is gone: say so, with the receipt.
     const lost = outcome === 'fail' ? findResurrected(root, errorSignature) : null;

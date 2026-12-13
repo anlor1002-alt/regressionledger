@@ -294,3 +294,27 @@ test('rl doctor fails an install wired by an older version', () => {
   assert.equal(stale.status, 'fail');
   assert.match(stale.detail, /PostToolUseFailure.*rl init/);
 });
+
+// --- Project-rooted ledger + run scoping (found by running RL on a real multi-project folder) ---
+
+test('the ledger follows the project, and a run only judges edits under the directory it ran in', () => {
+  const { cwd } = project();
+  for (const pkg of ['api', 'web']) {
+    mkdirSync(join(cwd, pkg), { recursive: true });
+    writeFileSync(join(cwd, pkg, 'x.js'), `function f() {\n  ${FIX}\n}\n`);
+  }
+  process.env.CLAUDE_PROJECT_DIR = cwd;
+  try {
+    // The shell has cd-ed into api/, but both edits belong to the one project ledger.
+    handlePostToolUse(edit(join(cwd, 'api'), join(cwd, 'api', 'x.js'), FIX, 's1'));
+    handlePostToolUse(edit(join(cwd, 'api'), join(cwd, 'web', 'x.js'), FIX, 's1'));
+    assert.equal(summarize(resolveRoot(cwd)).pending, 2, 'one ledger at the project root');
+
+    handlePostToolUse(bash(join(cwd, 'api'), 'npm test', 'Tests: 1 failed, 0 passed', 's1'));
+    const s = summarize(resolveRoot(cwd));
+    assert.equal(s.fail, 1, 'the api run judges the api edit');
+    assert.equal(s.pending, 1, 'and says nothing about web');
+  } finally {
+    delete process.env.CLAUDE_PROJECT_DIR;
+  }
+});

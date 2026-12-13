@@ -135,13 +135,16 @@ export function addAttempt(root, attempt) {
  *    file+intentHash — the approach works now, so it must stop blocking.
  * Returns the number of attempts resolved.
  */
-export function resolvePending(root, session, outcome, errorSignature = null, runner = null) {
+export function resolvePending(root, session, outcome, errorSignature = null, runner = null, scope = '') {
   return withLock(root, () => {
     const ledger = loadLedger(root);
     const now = Date.now();
     const justResolved = [];
     for (const a of ledger.attempts) {
-      if (a.session === session && a.outcome === 'pending') {
+      // `scope` is the directory the run was launched in (relative, '' = the
+      // project root). A run in packages/api says nothing about an edit in
+      // packages/web, so it must not hand that edit a verdict.
+      if (a.session === session && a.outcome === 'pending' && String(a.file).startsWith(scope)) {
         a.outcome = outcome;
         a.resolvedTs = now;
         if (outcome === 'fail') a.errorSignature = errorSignature;
@@ -157,7 +160,7 @@ export function resolvePending(root, session, outcome, errorSignature = null, ru
     // hence per-runner. Proven fixes keep the token delta they added
     // (fixTokens) plus the error they made disappear; every other attempt
     // drops its delta, so the ledger only carries deltas that are guarded.
-    const runKey = runner || 'unknown';
+    const runKey = `${scope}${runner || 'unknown'}`;
     const runs = ledger.runs && typeof ledger.runs === 'object' ? ledger.runs : (ledger.runs = {});
     const prevRun = runs[runKey];
     const redToGreen = outcome === 'pass' && prevRun && prevRun.outcome === 'fail';

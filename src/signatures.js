@@ -113,9 +113,11 @@ export const TOOLCHAINS = [
   {
     name: 'node-test',
     commands: [/\bnode\s+--test\b/i],
-    fail: [/(^|\n)#\s*fail\s+[1-9]\d*/],
+    // `#` is the TAP reporter; `ℹ` is the spec reporter, the default since
+    // Node 23 even when output is piped.
+    fail: [/(^|\n)(#|ℹ)\s*fail\s+[1-9]\d*/],
     failCounts: [],
-    pass: [/(^|\n)#\s*fail\s+0\b/],
+    pass: [/(^|\n)(#|ℹ)\s*fail\s+0\b/],
     signatures: [/^.*\bAssertionError\b.*$/m, /^not ok .*$/m],
   },
   {
