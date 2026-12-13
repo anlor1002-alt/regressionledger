@@ -23,9 +23,11 @@ import {
   resolvePending,
   findSimilarFailure,
   recordHit,
+  loadHits,
 } from './ledger.js';
-import { isVerificationCommand, detectOutcome, exitCodeFailure } from './outcome.js';
-import { truncate, debug, sanitizeForContext } from './util.js';
+import { isVerificationCommand, detectOutcome, exitCodeFailure, runnerOf } from './outcome.js';
+import { fixDelta, addedText, simulateEdit, findEndangeredFix, syncFixPresence, findResurrected } from './guard.js';
+import { truncate, debug, sanitizeForContext, sha256 } from './util.js';
 
 // Render an attempt's error signature for injection into agent context:
 // neutralized structurally, and labeled when it arrived via `rl import`
@@ -196,6 +198,67 @@ const postContext = (text, hookEventName = 'PostToolUse') => ({
   json: { hookSpecificOutput: { hookEventName, additionalContext: text } },
 });
 
+// How long a challenged edit stays "the one just challenged": re-submitting
+// it inside this window is the agent's considered answer, and goes through.
+const GUARD_ACK_MS = 30 * 60 * 1000;
+
+function describeFix(a) {
+  const sig = sanitizeForContext(a.fixed && a.fixed.signature, 200);
+  const what = sig ? `fixed "${sig}"` : 'turned a failing run green';
+  const batch = a.fixed && a.fixed.batch > 1 ? ` (one of ${a.fixed.batch} edits verified by that run)` : '';
+  return `${what} ${relativeTime(a.fixed && a.fixed.failTs)}${batch}`;
+}
+
+/**
+ * Fix Guard (PreToolUse): challenge an edit that would remove a proven fix.
+ * A speed bump, not a wall — removing a fix can be right (a refactor, a better
+ * fix), so the same edit submitted again goes through. `mode: warn` only notes.
+ */
+function guardProvenFix(root, config, rel, pre, toolName, toolInput) {
+  if (!pre) return null;
+  const post = simulateEdit(pre, toolName, toolInput);
+  if (post === pre) return null;
+  const fix = findEndangeredFix(root, rel, pre, post);
+  if (!fix) return null;
+
+  const editHash = sha256(post).slice(0, 16);
+  const history = loadHits(root).filter((h) => h.fixId === fix.id);
+  const last = history[history.length - 1];
+  const acknowledged =
+    last && last.mode === 'guard' && last.editHash === editHash && Date.now() - last.ts < GUARD_ACK_MS;
+  const before = fix.regressions
+    ? ` Last time it was removed, that error came back (${fix.regressions} time${fix.regressions === 1 ? '' : 's'}).`
+    : '';
+  const about = `a fix in ${rel} that ${describeFix(fix)}: \`${sanitizeForContext(fix.fixPreview || fix.preview, 120)}\`.${before}`;
+  const base = { file: rel, symbol: fix.symbol, fixId: fix.id, editHash, intentHash: fix.intentHash };
+
+  if (config.mode === 'warn' || acknowledged) {
+    recordHit(root, { ...base, mode: acknowledged ? 'guard-override' : 'guard-note' });
+    return preContext(
+      `RegressionLedger note: this edit removes ${about} ` +
+        `If that error returns, this is why — \`rl fixes ${rel}\` shows what was removed.`
+    );
+  }
+  recordHit(root, { ...base, mode: 'guard' });
+  return deny(
+    `RegressionLedger: this edit would remove ${about} ` +
+      `Keep those lines and solve the current problem without undoing them. ` +
+      `If removing them is deliberate (a refactor, or a better fix replaces them), submit the same edit again and it will go through. ` +
+      `Run \`rl fixes ${rel}\` to see the guarded fixes.`
+  );
+}
+
+function buildRegressionMessage(fix, signature) {
+  const again = fix.regressions > 1 ? ` This is regression #${fix.regressions} of the same fix — a fix/unfix loop.` : '';
+  return (
+    `RegressionLedger REGRESSION: this error is back — "${sanitizeForContext(signature, 200)}". ` +
+    `It was fixed ${relativeTime(fix.fixed.failTs)} by an edit to ${fix.file} (\`${sanitizeForContext(fix.fixPreview || fix.preview, 120)}\`), ` +
+    `and that fix was removed ${relativeTime(fix.removedTs)}.${again} ` +
+    `Restore it first, then solve the other problem WITHOUT undoing it — the two fixes have to coexist. ` +
+    `Run \`rl fixes ${fix.file}\` to see it.`
+  );
+}
+
 /** PreToolUse: block (or warn about) re-applying a previously-failed fix. */
 export function handlePreToolUse(input) {
   const toolName = input.tool_name;
@@ -205,10 +268,15 @@ export function handlePreToolUse(input) {
   const root = resolveRoot(cwd);
   const config = loadConfig(root);
   const { filePath, changes } = extractEdits(toolName, input.tool_input);
-  if (!filePath || !changes.length) return allow();
+  if (!filePath) return allow();
 
   const rel = toRelPath(cwd, filePath);
   const fileContent = safeRead(filePath); // pre-edit content (edit not applied yet)
+
+  // Fix Guard runs first and sees pure deletions too (extractEdits drops them).
+  const guarded = config.guardFixes === false ? null : guardProvenFix(root, config, rel, fileContent, toolName, input.tool_input);
+  if (guarded) return guarded;
+  if (!changes.length) return allow();
 
   for (const ch of changes) {
     const fp = fingerprint({
@@ -328,10 +396,18 @@ export function handlePostToolUse(input) {
 
   if (EDIT_TOOLS.has(toolName)) {
     const { filePath, changes } = extractEdits(toolName, input.tool_input);
-    if (!filePath || !changes.length) return allow();
+    if (!filePath) return allow();
     const rel = toRelPath(cwd, filePath);
     const fileContent = safeRead(filePath); // post-edit content (edit applied)
+    // Which proven fixes did this edit remove (or bring back)? Runs even for a
+    // pure deletion, which records no attempt of its own.
+    syncFixPresence(root, rel, fileContent, session);
     for (const ch of changes) {
+      // What this edit added, in case it turns out to be the fix. A Write has
+      // no "before" here, so whole-file rewrites are not guarded.
+      // ponytail: Write-tool fixes are unguarded; diff against the PreToolUse
+      // content if that turns out to matter.
+      const fixTokens = toolName === 'Write' ? null : fixDelta(ch.oldCode, ch.newCode, rel);
       const fp = fingerprint({
         filePath: rel,
         changedCode: ch.newCode,
@@ -347,6 +423,7 @@ export function handlePostToolUse(input) {
         tokens: fp.tokens,
         preview: truncate(ch.newCode, 120),
         tool: toolName,
+        ...(fixTokens ? { fixTokens, fixPreview: truncate(addedText(ch.oldCode, ch.newCode), 120) } : {}),
       });
     }
     return allow();
@@ -369,7 +446,11 @@ export function handlePostToolUse(input) {
     // A command that exited non-zero never acquits or retires anything, even
     // if its output contains a pass line (`pytest ok.py && false`).
     if (failedRun && outcome === 'pass') return allow();
-    const count = resolvePending(root, session, outcome, errorSignature);
+    const count = resolvePending(root, session, outcome, errorSignature, runnerOf(command));
+    const event = failedRun ? 'PostToolUseFailure' : 'PostToolUse';
+    // The old error is back and the fix for it is gone: say so, with the receipt.
+    const lost = outcome === 'fail' ? findResurrected(root, errorSignature) : null;
+    if (lost) return postContext(buildRegressionMessage(lost, errorSignature), event);
     debug('resolved', count, 'attempts as', outcome);
     if (outcome === 'fail' && count > 0) {
       let msg =
@@ -388,7 +469,7 @@ export function handlePostToolUse(input) {
           `the error closely, (2) state 2-3 hypotheses for the root cause, (3) verify one with a read or a log — then fix. ` +
           `Run \`rl show --by-error\` to see the wall.`;
       }
-      return postContext(msg, failedRun ? 'PostToolUseFailure' : 'PostToolUse');
+      return postContext(msg, event);
     }
     return allow();
   }

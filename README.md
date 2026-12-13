@@ -24,7 +24,10 @@ RegressionLedger is a tiny, **zero-dependency** Claude Code hook + CLI that:
    context compaction, and
 4. **hard-blocks** the agent — via a `PreToolUse` deny — the moment it tries to
    re-apply a patch that previously failed, telling it *exactly why* and to
-   change strategy.
+   change strategy, and
+5. **guards the fixes that worked** — when an edit would delete the lines that
+   turned a failing run green, the agent is told which error those lines fixed
+   before they go ([Fix Guard](#fix-guard)).
 
 ![RegressionLedger blocking a repeat failed fix](demo/regressionledger.gif)
 
@@ -121,6 +124,41 @@ counted literal changes as "disguises to catch", which made its zero-false-block
 number circular — a community stress-test caught that, and the matching design
 changed because of it.
 
+## Fix Guard
+
+Blocking a repeat of a failed fix cuts one doom loop. The mirror image is just
+as common: while fixing bug B, the agent rewrites a function and drops the
+lines that fixed bug A. A comes back. Fixing A breaks B again.
+
+The ledger already knows which edit turned a failing run green and which error
+disappeared when it did. Fix Guard uses that:
+
+- **A proven fix is recorded.** When a run goes from fail to pass *on the same
+  runner*, the edits in between are stored with the tokens they added (not the
+  surrounding context) and the error they made go away.
+- **Removing it is challenged, once.** An edit — including a pure deletion or a
+  whole-file `Write` — that would take those tokens out of the file is denied
+  with the receipt: what the lines fixed, and when. Removing a fix can be right
+  (a refactor, a better fix), so **submitting the same edit again goes
+  through**. It is a speed bump for accidents, not a wall.
+- **The regression is named when it returns.** If the fix is removed and a
+  later run fails with the same error, the agent is told that this is the old
+  bug, which edit had fixed it, and to restore it so both fixes coexist.
+- **A fix/unfix loop escalates.** If the same fix is removed again, the
+  challenge says the error came back last time.
+
+```bash
+rl fixes            # proven fixes being guarded, and any that were removed
+rl fixes src/auth.js
+rl config guardFixes false   # turn the guard off
+```
+
+Limits, stated plainly: a fix made with the `Write` tool (a whole-file rewrite)
+is not guarded, because there is no "before" to diff against; a fix smaller
+than six tokens is not guarded, because it would match all over the file; and
+"the same error" means the same first error line, so an error whose text
+changes between runs is not recognized.
+
 ## Install
 
 Requires Node ≥ 18.
@@ -204,6 +242,7 @@ It runs itself. The commands you'll actually use:
 | `minFailures` | `1` | A fix must have failed at least this many times before it blocks. Set `2` for an extra-cautious rollout. |
 | `crossSymbol` | `true` | Match a failed patch anywhere in the same file. Set `false` to also require the same enclosing symbol. |
 | `maxLedger` | `5000` | Cap on stored attempts; oldest are dropped past this. |
+| `guardFixes` | `true` | Challenge an edit that would remove a proven fix (see [Fix Guard](#fix-guard)). In `warn` mode it only notes. |
 
 Nervous about false positives on day one? Start with `rl init --warn`. Every
 would-have-blocked event is logged, `rl stats` shows the count, and `rl show`
@@ -229,6 +268,9 @@ post-compaction** persistence, and a **hard block** that the model can't ignore.
 
 ### Things no other tool does (as far as we can tell)
 
+- **🛡️ Fix Guard.** The other direction of the loop: an edit that would delete
+  a fix proven to have turned a failing run green is challenged with what that
+  fix fixed, and the old error is recognized if it comes back.
 - **🧠 Session briefing.** A `SessionStart` hook injects a compact "what already
   failed here" brief every time a session starts — including **right after
   context compaction wipes the agent's memory**. Dead ends are blocked before

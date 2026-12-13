@@ -31,6 +31,7 @@ import { runDemo } from './demo.js';
 import { runDoctor } from './doctor.js';
 import { buildReportData, renderMarkdown, renderHtml, groupByError } from './report.js';
 import { explainOutcome } from './outcome.js';
+import { listFixes } from './guard.js';
 
 function version() {
   try {
@@ -52,9 +53,10 @@ ${color.bold('Usage')}
   rl why <file>                Plain-language summary: what was tried here and how it went
   rl show [file] [--by-error]  Attempt history; --by-error clusters failures by error signature
   rl report [--html [file]]    Shareable report: markdown to stdout, or a self-contained HTML file
+  rl fixes [file]              Proven fixes being guarded (and any that were removed)
   rl list [--json]             Flat list of every recorded attempt
   rl stats [--card]            Summary counts; --card prints a shareable screenshot card
-  rl config [key value]        View or change settings (mode, threshold, minFailures, crossSymbol, maxLedger)
+  rl config [key value]        View or change settings (mode, threshold, minFailures, guardFixes, …)
   rl unblock <file> [hash]     Retire recorded failures for a file (the context truly changed)
   rl export [file]             Export settled attempts to share (herd immunity)
   rl import <file>             Merge a teammate's export — their dead ends block here too
@@ -146,6 +148,23 @@ function cmdShow(args) {
         `${color.green(s.pass + ' passed')} · ${color.yellow(s.pending + ' pending')}`
     )
   );
+  return 0;
+}
+
+function cmdFixes(args) {
+  const file = args.find((a) => !a.startsWith('-'));
+  const fixes = listFixes(resolveRoot(), file ? file.split('\\').join('/') : null);
+  if (!fixes.length) {
+    console.log(color.dim('No proven fixes yet. An edit is guarded once it turns a failing run green.'));
+    return 0;
+  }
+  for (const a of fixes) {
+    const state = a.removedTs ? color.red(`REMOVED ${ago(a.removedTs)}`) : color.green('guarded');
+    const again = a.regressions ? color.red(` — error came back ×${a.regressions}`) : '';
+    console.log(`${state}  ${color.cyan(a.file)} ${color.bold(a.symbol)} ${color.gray(`fixed ${ago(a.fixed.failTs)}`)}${again}`);
+    if (a.fixed.signature) console.log(`    ${color.dim('fixed:')} ${a.fixed.signature}`);
+    console.log(`    ${color.dim('with: ')} ${a.fixPreview || a.preview}`);
+  }
   return 0;
 }
 
@@ -255,7 +274,7 @@ function cmdConfig(args) {
   let parsed = value;
   if (key === 'threshold') parsed = Number(value);
   else if (key === 'maxLedger' || key === 'minFailures') parsed = parseInt(value, 10);
-  else if (key === 'crossSymbol') parsed = value === 'true';
+  else if (key === 'crossSymbol' || key === 'guardFixes') parsed = value === 'true';
   else if (key === 'mode' && !['block', 'warn'].includes(value)) {
     console.error(color.red('mode must be "block" or "warn"'));
     return 1;
@@ -534,6 +553,8 @@ export async function main(argv) {
       return cmdUninstall(args);
     case 'show':
       return cmdShow(args);
+    case 'fixes':
+      return cmdFixes(args);
     case 'list':
       return cmdList(args);
     case 'stats':

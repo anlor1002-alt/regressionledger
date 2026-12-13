@@ -6,6 +6,31 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+## [0.12.0] - 2026-12-13
+
+Fix Guard: the ledger now protects the fixes that worked, not only against the
+ones that failed.
+
+### Added
+- **Fix Guard.** When a run goes from fail to pass on the same runner, the
+  edits in between become *proven fixes*: the ledger keeps the tokens each one
+  added and the error it made disappear. An edit that would remove those
+  tokens — a pure deletion and a whole-file `Write` included — is denied once
+  with that receipt; submitting the same edit again goes through, because
+  removing a fix is sometimes right. `mode: warn` notes instead of denying,
+  and `rl config guardFixes false` turns it off.
+- **Regression detection.** If a proven fix was removed and a later run fails
+  with the same error, the agent is told it is the old bug, which edit had
+  fixed it, and to restore it. A second removal of the same fix is challenged
+  with "last time, that error came back".
+- **`rl fixes [file]`** lists proven fixes and whether each is still in place.
+- `rl demo` gained a second act showing the guard.
+
+### Changed
+- The ledger records the last verdict per runner (`runs`), so a fix that
+  follows a failing run with no pending edits is still recognized as a fix.
+- Proven fixes are exempt from ledger eviction, like failures.
+
 ## [0.11.2] - 2026-12-12
 
 ### Added

@@ -18,7 +18,8 @@ function evictOverCap(ledger, max) {
   if (ledger.attempts.length <= max) return;
   const evictable = [];
   for (let i = 0; i < ledger.attempts.length && evictable.length < ledger.attempts.length - max; i++) {
-    if (ledger.attempts[i].outcome !== 'fail') evictable.push(i);
+    // A proven fix (see guard.js) is load-bearing too: it is what the guard protects.
+    if (ledger.attempts[i].outcome !== 'fail' && !ledger.attempts[i].fixed) evictable.push(i);
   }
   let over = ledger.attempts.length - max - evictable.length;
   const drop = new Set(evictable);
@@ -43,6 +44,9 @@ export const DEFAULT_CONFIG = {
   // false to additionally require the same enclosing symbol (stricter, but can
   // miss when the symbol can't be re-resolved at check time).
   crossSymbol: true,
+  // Fix Guard: challenge an edit that would remove a fix proven to have turned
+  // a failing run green (once — re-submitting the same edit goes through).
+  guardFixes: true,
 };
 
 /** Resolve the `.regressionledger` directory for a given working dir. */
@@ -131,7 +135,7 @@ export function addAttempt(root, attempt) {
  *    file+intentHash — the approach works now, so it must stop blocking.
  * Returns the number of attempts resolved.
  */
-export function resolvePending(root, session, outcome, errorSignature = null) {
+export function resolvePending(root, session, outcome, errorSignature = null, runner = null) {
   return withLock(root, () => {
     const ledger = loadLedger(root);
     const now = Date.now();
@@ -141,9 +145,32 @@ export function resolvePending(root, session, outcome, errorSignature = null) {
         a.outcome = outcome;
         a.resolvedTs = now;
         if (outcome === 'fail') a.errorSignature = errorSignature;
+        if (runner) a.runner = runner;
         justResolved.push(a);
       }
     }
+    // Fix Guard bookkeeping. An edit is a PROVEN FIX when its pass follows a
+    // failing verdict from the same runner — red turned green. The last verdict
+    // per runner is kept on the ledger itself (`runs`), because the failing run
+    // that starts most fix cycles has no pending edit to be recorded on. A
+    // `tsc` pass after a `jest` fail proves nothing about the jest error,
+    // hence per-runner. Proven fixes keep the token delta they added
+    // (fixTokens) plus the error they made disappear; every other attempt
+    // drops its delta, so the ledger only carries deltas that are guarded.
+    const runKey = runner || 'unknown';
+    const runs = ledger.runs && typeof ledger.runs === 'object' ? ledger.runs : (ledger.runs = {});
+    const prevRun = runs[runKey];
+    const redToGreen = outcome === 'pass' && prevRun && prevRun.outcome === 'fail';
+    for (const a of justResolved) {
+      if (redToGreen && Array.isArray(a.fixTokens)) {
+        a.fixed = { signature: prevRun.signature || null, failTs: prevRun.ts };
+        if (justResolved.length > 1) a.fixed.batch = justResolved.length;
+      } else {
+        delete a.fixTokens;
+        delete a.fixPreview;
+      }
+    }
+    runs[runKey] = { outcome, signature: outcome === 'fail' ? errorSignature : null, ts: now };
     // Honest attribution: when several edits are settled by ONE run, each
     // verdict is approximate (one bad edit can sink the batch). Record the
     // batch size so block messages can disclose it.
@@ -176,7 +203,7 @@ export function resolvePending(root, session, outcome, errorSignature = null) {
         }
       }
     }
-    if (justResolved.length) saveLedger(root, ledger);
+    saveLedger(root, ledger); // always: `runs` changes even when no edit was pending
     return justResolved.length;
   });
 }

@@ -10,6 +10,12 @@
 import { TOOLCHAINS, GENERIC } from './signatures.js';
 import { truncate } from './util.js';
 
+/** Name of the toolchain a command belongs to ("pytest", "tsc", …), or null. */
+export function runnerOf(command = '') {
+  const t = TOOLCHAINS.find((tc) => tc.commands.some((re) => re.test(command)));
+  return t ? t.name : null;
+}
+
 export function isVerificationCommand(command = '') {
   return TOOLCHAINS.some((t) => t.commands.some((re) => re.test(command)));
 }
